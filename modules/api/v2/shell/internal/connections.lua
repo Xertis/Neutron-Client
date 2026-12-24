@@ -99,9 +99,31 @@ function module.disconnect(server, on_disconnect)
     on_disconnect()
 end
 
-local function single_connect(port, id, identity, username, on_connect)
+local function close_local_console(handle, script)
+    local output = external_app.get_stdout_stream(handle)
+    if output == nil then
+        error("background instance returned no stdout stream")
+    end
+    if type(output) ~= "number" then
+        output:close()
+        return
+    end
+
+    if output < 0 then return end
+    local source = file.open(script, "rb")
+    local provider = source.io_lib
+    source:close()
+    assert(provider and provider.close, "missing VC stream provider")
+    provider.close(output)
+end
+
+local function single_connect(port, id, identity, username, on_connect, handle)
     module.join("127.0.0.1:" .. port, id, identity, username, on_connect, function()
-        single_connect(port, id, identity, username, on_connect)
+        if handle and external_app.is_instance_alive and not external_app.is_instance_alive(handle) then
+            logger.log("Local server stopped. Check export/server.log and export/background.log", "E")
+            return
+        end
+        single_connect(port, id, identity, username, on_connect, handle)
     end, true)
 end
 
@@ -113,12 +135,19 @@ function module.run_single(config, id, identity, username, on_connect)
     local port = network.find_free_port()
     config.server.port = port
 
-    external_app.start_background_instance(path .. "/scripts/main.lua", "export:background.log", {
+    local script = path .. "/scripts/main.lua"
+    local handle = external_app.start_background_instance(script, "export:background.log", {
         config = json.tostring(config),
         standalone = "true"
     })
 
-    single_connect(port, id, identity, username, on_connect)
+    if handle and external_app.get_stdout_stream then
+        local ok, err = pcall(close_local_console, handle, script)
+        if not ok then
+            logger.log("Could not close the local server console: " .. tostring(err), "W")
+        end
+    end
+    single_connect(port, id, identity, username, on_connect, handle)
 end
 
 function module.request_content(ip, server_name, content_list, event_funcs)
